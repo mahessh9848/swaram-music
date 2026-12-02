@@ -1,26 +1,29 @@
 import { useState, useEffect, useRef } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
+import { motion } from 'framer-motion';
+import { MOODS } from '../data/moods';
 
 /**
- * MoodHero — Zero-Flash Layered Crossfade Background Artwork.
+ * MoodHero — Zero-Flash Dual-Layer Crossfade Background Artwork.
  *
  * Architecture:
- * - Layer A (Base): Stays 100% opaque underneath at all times so there is never a black or white gap.
- * - Layer B (Incoming Overlay): Preloads the new image, then smoothly fades in over Layer A.
- * - Once faded in, Layer A seamlessly updates to the new image.
- *
- * Responsive Focal Points:
- * - Dynamically evaluates desktop, tablet, and mobile focal coordinates so character faces
- *   and headphones are never cropped awkwardly.
+ * - Permanent dual-slot A/B layers: the outgoing layer stays 100% opaque until
+ *   the incoming image has finished loading & decoding, then both crossfade
+ *   with a subtle breathing scale and cubic-bezier easing.
+ * - Monotonic transition ID prevents stale image loads from flashing during
+ *   rapid mood switches.
+ * - Background-preloads all mood artwork after initial mount for instant transitions.
  */
 export default function MoodHero({ mood }) {
-  const [baseMood, setBaseMood] = useState(mood);
-  const [incomingMood, setIncomingMood] = useState(null);
+  const [slotA, setSlotA] = useState(mood);
+  const [slotB, setSlotB] = useState(null);
+  const [activeSlot, setActiveSlot] = useState('A');
   const [windowWidth, setWindowWidth] = useState(
     typeof window !== 'undefined' ? window.innerWidth : 1200
   );
 
-  const isTransitioningRef = useRef(false);
+  const activeSlotRef = useRef('A');
+  const displayedMoodIdRef = useRef(mood.id);
+  const transitionIdRef = useRef(0);
 
   // Track window resize for responsive focal points
   useEffect(() => {
@@ -29,7 +32,30 @@ export default function MoodHero({ mood }) {
     return () => window.removeEventListener('resize', handleResize);
   }, []);
 
-  // Responsive focal point helper
+  // Warm browser image cache for all moods during idle time
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof Image === 'undefined') return;
+    const preloaded = [];
+    const schedule = window.requestIdleCallback
+      ? (cb) => window.requestIdleCallback(cb, { timeout: 1500 })
+      : (cb) => window.setTimeout(cb, 300);
+    const cancelSchedule = window.cancelIdleCallback
+      ? (id) => window.cancelIdleCallback(id)
+      : (id) => window.clearTimeout(id);
+
+    const handle = schedule(() => {
+      for (const m of MOODS) {
+        if (m.background) {
+          const img = new Image();
+          img.src = m.background;
+          preloaded.push(img);
+        }
+      }
+    });
+
+    return () => cancelSchedule(handle);
+  }, []);
+
   const getObjectPosition = (posObj) => {
     if (!posObj) return 'center center';
     if (typeof posObj === 'string') return posObj;
@@ -38,70 +64,105 @@ export default function MoodHero({ mood }) {
     return posObj.desktop || 'center center';
   };
 
-  // Preload and trigger layered crossfade whenever active mood changes
+  // Preload + decode incoming mood image, then swap active slot seamlessly
   useEffect(() => {
-    if (mood.id === baseMood.id) return;
+    if (mood.id === displayedMoodIdRef.current) return;
 
+    const currentTransition = ++transitionIdRef.current;
     let isCancelled = false;
+
+    const activateNextSlot = () => {
+      if (isCancelled || currentTransition !== transitionIdRef.current) return;
+      displayedMoodIdRef.current = mood.id;
+      const nextSlot = activeSlotRef.current === 'A' ? 'B' : 'A';
+      if (nextSlot === 'A') {
+        setSlotA(mood);
+      } else {
+        setSlotB(mood);
+      }
+      activeSlotRef.current = nextSlot;
+      setActiveSlot(nextSlot);
+    };
+
     const img = new Image();
     img.src = mood.background;
 
-    img.onload = () => {
-      if (isCancelled) return;
-      isTransitioningRef.current = true;
-      setIncomingMood(mood);
+    const handleReady = () => {
+      if (typeof img.decode === 'function') {
+        img.decode().then(activateNextSlot, activateNextSlot);
+      } else {
+        activateNextSlot();
+      }
     };
+
+    if (img.complete && img.naturalWidth > 0) {
+      handleReady();
+    } else {
+      img.onload = handleReady;
+      img.onerror = activateNextSlot;
+    }
 
     return () => {
       isCancelled = true;
     };
-  }, [mood, baseMood.id]);
+  }, [mood]);
 
-  const handleFadeComplete = () => {
-    if (incomingMood) {
-      setBaseMood(incomingMood);
-      setIncomingMood(null);
-      isTransitioningRef.current = false;
-    }
-  };
+  const isAActive = activeSlot === 'A';
 
   return (
     <div className="fixed inset-0 z-0 overflow-hidden pointer-events-none" aria-hidden="true">
-      {/* Base Layer: Always 100% visible beneath */}
-      <img
-        src={baseMood.background}
-        alt=""
-        className="absolute inset-0 w-full h-full object-cover transition-[object-position] duration-500"
-        style={{
-          objectPosition: getObjectPosition(baseMood.backgroundPosition),
-        }}
-        loading="eager"
-        fetchPriority="high"
-      />
+      {/* Layer A */}
+      {slotA && (
+        <motion.img
+          key={`slotA-${slotA.id}`}
+          src={slotA.background}
+          alt=""
+          initial={false}
+          animate={{
+            opacity: isAActive ? 1 : 0,
+            scale: isAActive ? 1 : 1.03,
+          }}
+          transition={{
+            opacity: { duration: 0.9, ease: [0.22, 1, 0.36, 1] },
+            scale: { duration: 1.2, ease: [0.22, 1, 0.36, 1] },
+          }}
+          className="absolute inset-0 w-full h-full object-cover will-change-[opacity,transform]"
+          style={{
+            zIndex: isAActive ? 2 : 1,
+            objectPosition: getObjectPosition(slotA.backgroundPosition),
+          }}
+          loading="eager"
+          fetchPriority="high"
+        />
+      )}
 
-      {/* Incoming Crossfade Layer: Fades in over the base layer */}
-      <AnimatePresence>
-        {incomingMood && (
-          <motion.img
-            key={incomingMood.id}
-            src={incomingMood.background}
-            alt=""
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: 1.1, ease: 'easeInOut' }}
-            onAnimationComplete={handleFadeComplete}
-            className="absolute inset-0 w-full h-full object-cover"
-            style={{
-              objectPosition: getObjectPosition(incomingMood.backgroundPosition),
-            }}
-          />
-        )}
-      </AnimatePresence>
+      {/* Layer B */}
+      {slotB && (
+        <motion.img
+          key={`slotB-${slotB.id}`}
+          src={slotB.background}
+          alt=""
+          initial={{ opacity: 0, scale: 1.03 }}
+          animate={{
+            opacity: !isAActive ? 1 : 0,
+            scale: !isAActive ? 1 : 1.03,
+          }}
+          transition={{
+            opacity: { duration: 0.9, ease: [0.22, 1, 0.36, 1] },
+            scale: { duration: 1.2, ease: [0.22, 1, 0.36, 1] },
+          }}
+          className="absolute inset-0 w-full h-full object-cover will-change-[opacity,transform]"
+          style={{
+            zIndex: !isAActive ? 2 : 1,
+            objectPosition: getObjectPosition(slotB.backgroundPosition),
+          }}
+          loading="eager"
+        />
+      )}
 
       {/* Cinematic Vignette Overlay — preserves artwork contrast and text legibility */}
       <div
-        className="absolute inset-0"
+        className="absolute inset-0 z-10"
         style={{
           background: `
             linear-gradient(180deg, rgba(17,17,17,0.45) 0%, rgba(17,17,17,0.0) 25%, rgba(17,17,17,0.0) 50%, rgba(17,17,17,0.75) 100%),

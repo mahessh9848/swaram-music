@@ -37,6 +37,7 @@ export function usePlayer() {
   const queueRef = useRef([]);
   const currentIndexRef = useRef(0);
   const isPlayingRef = useRef(false);
+  const transitionTokenRef = useRef(0);
 
   const currentSong = queue[currentIndex] || null;
   const isFavorited = currentSong ? favoriteIds.includes(currentSong.id) : false;
@@ -114,6 +115,7 @@ export function usePlayer() {
   }, [activateTrack]);
 
   const play = useCallback(() => {
+    transitionTokenRef.current += 1;
     const song = queueRef.current[currentIndexRef.current];
     if (!song?.sourceUrl) return;
     const { changed, ready } = audioEngine.loadTrack(song);
@@ -126,6 +128,7 @@ export function usePlayer() {
   }, []);
 
   const pause = useCallback(() => {
+    transitionTokenRef.current += 1;
     audioEngine.pause();
     isPlayingRef.current = false;
     setIsPlaying(false);
@@ -137,6 +140,7 @@ export function usePlayer() {
   }, [play, pause]);
 
   const next = useCallback(() => {
+    transitionTokenRef.current += 1;
     const activeQueue = queueRef.current;
     if (activeQueue.length === 0) return;
     const nextIdx = (currentIndexRef.current + 1) % activeQueue.length;
@@ -146,6 +150,7 @@ export function usePlayer() {
   }, [activateTrack]);
 
   const previous = useCallback(() => {
+    transitionTokenRef.current += 1;
     const activeQueue = queueRef.current;
     if (activeQueue.length === 0) return;
     if (audioEngine.getCurrentTime() > 3) {
@@ -173,8 +178,7 @@ export function usePlayer() {
 
   const toggleMute = useCallback(() => {
     audioEngine.toggleMute();
-    const vol = audioEngine.audio ? audioEngine.audio.volume * 100 : (audioEngine.isMuted ? 0 : audioEngine.previousVolume);
-    setVolumeState(vol);
+    setVolumeState(audioEngine.isMuted ? 0 : audioEngine.volume);
   }, []);
 
   const toggleFavorite = useCallback(() => {
@@ -196,6 +200,7 @@ export function usePlayer() {
   }, []);
 
   const loadQueue = useCallback((songs, startIndex = 0) => {
+    transitionTokenRef.current += 1;
     const nextQueue = Array.isArray(songs) ? songs : [];
     const safeIndex = nextQueue.length > 0
       ? Math.max(0, Math.min(startIndex, nextQueue.length - 1))
@@ -209,6 +214,7 @@ export function usePlayer() {
   }, [activateTrack]);
 
   const playQueue = useCallback((songs, startIndex = 0) => {
+    transitionTokenRef.current += 1;
     const nextQueue = Array.isArray(songs) ? songs : [];
     const safeIndex = nextQueue.length > 0
       ? Math.max(0, Math.min(startIndex, nextQueue.length - 1))
@@ -220,7 +226,54 @@ export function usePlayer() {
     activateTrack(nextQueue[safeIndex] || null, true);
   }, [activateTrack]);
 
+  /**
+   * Smoothly transition to a new queue (e.g. switching moods):
+   * - If currently playing, fades out the current track, loads the new track, and fades in.
+   * - If paused, loads the new queue silently without forcing autoplay.
+   */
+  const transitionQueue = useCallback(async (songs, startIndex = 0) => {
+    const token = ++transitionTokenRef.current;
+    const nextQueue = Array.isArray(songs) ? songs : [];
+    const safeIndex = nextQueue.length > 0
+      ? Math.max(0, Math.min(startIndex, nextQueue.length - 1))
+      : 0;
+    const targetSong = nextQueue[safeIndex] || null;
+    const wasPlaying = isPlayingRef.current;
+
+    queueRef.current = nextQueue;
+    currentIndexRef.current = safeIndex;
+    setQueue(nextQueue);
+    setCurrentIndex(safeIndex);
+
+    if (!wasPlaying) {
+      activateTrack(targetSong, false);
+      return;
+    }
+
+    const { cancelled } = await audioEngine.fadeOutAndPause(280);
+    if (cancelled || token !== transitionTokenRef.current) return;
+
+    if (!targetSong?.sourceUrl) {
+      audioEngine.loadTrack(null);
+      setCurrentTime(0);
+      setDuration(0);
+      setIsLoading(false);
+      isPlayingRef.current = false;
+      setIsPlaying(false);
+      return;
+    }
+
+    setCurrentTime(0);
+    setDuration(targetSong.duration || 0);
+    const { changed, ready } = audioEngine.loadTrack(targetSong);
+    setIsLoading(changed && !ready);
+    isPlayingRef.current = true;
+    setIsPlaying(true);
+    await audioEngine.fadeInPlay(420);
+  }, [activateTrack]);
+
   const playFromIndex = useCallback((index) => {
+    transitionTokenRef.current += 1;
     const activeQueue = queueRef.current;
     if (index >= 0 && index < activeQueue.length) {
       currentIndexRef.current = index;
@@ -292,6 +345,7 @@ export function usePlayer() {
     toggleFavorite,
     loadQueue,
     playQueue,
+    transitionQueue,
     playFromIndex,
     renameSongInQueue,
     removeSongFromQueue,

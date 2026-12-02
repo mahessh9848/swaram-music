@@ -83,7 +83,7 @@ export default function Home() {
 
   // Load the mood's filtered playlist into the player queue when mood or language changes
   // (without interrupting active local library playback when only language changes)
-  const { loadQueue, currentSong } = player;
+  const { loadQueue, transitionQueue, currentSong } = player;
   const isLocalTrackActiveRef = useRef(false);
   useEffect(() => {
     isLocalTrackActiveRef.current = Boolean(currentSong?.isLocal);
@@ -96,8 +96,13 @@ export default function Home() {
     if (!moodChanged && isLocalTrackActiveRef.current) {
       return;
     }
-    loadQueue(currentMoodSongs);
-  }, [activeMoodId, language, currentMoodSongs, loadQueue]);
+
+    if (moodChanged) {
+      transitionQueue(currentMoodSongs);
+    } else {
+      loadQueue(currentMoodSongs);
+    }
+  }, [activeMoodId, language, currentMoodSongs, loadQueue, transitionQueue]);
 
   const handleMoodSelect = useCallback((moodId) => {
     if (moodId === activeMoodId) return;

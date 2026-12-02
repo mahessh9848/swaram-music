@@ -3,7 +3,7 @@
  *
  * Provides a unified API for:
  * - Playback control (play, pause, seek)
- * - Volume and mute management
+ * - Volume, mute, and smooth gain fading for mood transitions
  * - Event bus (timeupdate, durationchange, ended, waiting, playing, error)
  * - Safe handling of browser auto-play policies and interruption states
  */
@@ -26,11 +26,28 @@ export class AudioEngine {
     }
     this.listeners = new Map();
     this.currentTrack = null;
+    this.volume = 80;
     this.isMuted = false;
     this.previousVolume = 80;
+    this._fadeMultiplier = 1;
+    this._activeFadeCancel = null;
 
     if (this.audio) {
+      this._applyVolume();
       this._bindNativeEvents();
+    }
+  }
+
+  _applyVolume() {
+    if (!this.audio) return;
+    const effective = (this.volume / 100) * this._fadeMultiplier;
+    this.audio.volume = Math.max(0, Math.min(1, effective));
+  }
+
+  _cancelFade() {
+    if (this._activeFadeCancel) {
+      this._activeFadeCancel();
+      this._activeFadeCancel = null;
     }
   }
 
@@ -131,8 +148,13 @@ export class AudioEngine {
     return { changed: true, ready: false };
   }
 
-  async play() {
+  async play({ resetFade = true } = {}) {
     if (!this.audio || !this.audio.getAttribute('src')) return;
+    if (resetFade) {
+      this._cancelFade();
+      this._fadeMultiplier = 1;
+      this._applyVolume();
+    }
     try {
       await this.audio.play();
     } catch (err) {
@@ -143,8 +165,102 @@ export class AudioEngine {
   }
 
   pause() {
+    this._cancelFade();
+    this._fadeMultiplier = 1;
+    this._applyVolume();
     if (!this.audio) return;
     this.audio.pause();
+  }
+
+  /**
+   * Smoothly ramp the transient fade multiplier (0..1) without altering user volume.
+   * Resolves with `{ cancelled: boolean }`.
+   */
+  fadeGain(fromGain, toGain, durationMs = 350) {
+    this._cancelFade();
+
+    const startGain = Math.max(0, Math.min(1, fromGain));
+    const endGain = Math.max(0, Math.min(1, toGain));
+
+    if (!this.audio || durationMs <= 0 || startGain === endGain) {
+      this._fadeMultiplier = endGain;
+      this._applyVolume();
+      return Promise.resolve({ cancelled: false });
+    }
+
+    this._fadeMultiplier = startGain;
+    this._applyVolume();
+
+    return new Promise((resolve) => {
+      let cancelled = false;
+      let handle = null;
+      const useRaf = typeof requestAnimationFrame === 'function';
+      const now = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
+      const startTime = now();
+
+      const cleanup = () => {
+        if (handle !== null) {
+          if (useRaf && typeof cancelAnimationFrame === 'function') {
+            cancelAnimationFrame(handle);
+          } else {
+            clearTimeout(handle);
+          }
+          handle = null;
+        }
+      };
+
+      this._activeFadeCancel = () => {
+        if (cancelled) return;
+        cancelled = true;
+        cleanup();
+        resolve({ cancelled: true });
+      };
+
+      const step = () => {
+        if (cancelled) return;
+        const elapsed = now() - startTime;
+        const t = Math.min(1, elapsed / durationMs);
+        // Smooth easeInOutQuad curve
+        const eased = t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
+        this._fadeMultiplier = startGain + (endGain - startGain) * eased;
+        this._applyVolume();
+
+        if (t >= 1) {
+          this._activeFadeCancel = null;
+          resolve({ cancelled: false });
+          return;
+        }
+
+        handle = useRaf ? requestAnimationFrame(step) : setTimeout(step, 16);
+      };
+
+      handle = useRaf ? requestAnimationFrame(step) : setTimeout(step, 16);
+    });
+  }
+
+  async fadeOutAndPause(durationMs = 300) {
+    if (!this.audio || this.audio.paused || !this.audio.getAttribute('src')) {
+      this.pause();
+      return { cancelled: false };
+    }
+    const { cancelled } = await this.fadeGain(this._fadeMultiplier, 0, durationMs);
+    if (!cancelled) {
+      this.audio.pause();
+      this._fadeMultiplier = 1;
+      this._applyVolume();
+    }
+    return { cancelled };
+  }
+
+  async fadeInPlay(durationMs = 420) {
+    if (!this.audio || !this.audio.getAttribute('src')) {
+      return { cancelled: false };
+    }
+    this._cancelFade();
+    this._fadeMultiplier = 0;
+    this._applyVolume();
+    await this.play({ resetFade: false });
+    return this.fadeGain(0, 1, durationMs);
   }
 
   seek(seconds) {
@@ -155,9 +271,8 @@ export class AudioEngine {
 
   setVolume(percent) {
     const clamped = Math.max(0, Math.min(100, percent));
-    if (this.audio) {
-      this.audio.volume = clamped / 100;
-    }
+    this.volume = clamped;
+    this._applyVolume();
     if (clamped > 0) {
       this.previousVolume = clamped;
       this.isMuted = false;
@@ -168,8 +283,7 @@ export class AudioEngine {
   }
 
   toggleMute() {
-    const currentVol = this.audio ? this.audio.volume : (this.isMuted ? 0 : 1);
-    if (this.isMuted || currentVol === 0) {
+    if (this.isMuted || this.volume === 0) {
       this.setVolume(this.previousVolume || 80);
     } else {
       this.setVolume(0);
@@ -185,6 +299,7 @@ export class AudioEngine {
   }
 
   destroy() {
+    this._cancelFade();
     if (this.audio) {
       this.audio.pause();
       this.audio.removeAttribute('src');

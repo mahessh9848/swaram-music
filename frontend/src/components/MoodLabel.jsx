@@ -18,10 +18,10 @@ export default function MoodLabel({ mood }) {
   return (
     <motion.div
       key={mood.id}
-      initial={{ opacity: 0, y: 15 }}
-      animate={{ opacity: 1, y: 0 }}
-      exit={{ opacity: 0, y: -10 }}
-      transition={{ duration: 0.6, ease: 'easeOut' }}
+      initial={{ opacity: 0, y: 14, filter: 'blur(4px)' }}
+      animate={{ opacity: 1, y: 0, filter: 'blur(0px)' }}
+      exit={{ opacity: 0, y: -10, filter: 'blur(4px)' }}
+      transition={{ duration: 0.42, ease: [0.22, 1, 0.36, 1] }}
       className={`
         absolute top-20 sm:top-24 md:top-28 lg:top-32 z-10 max-w-xs sm:max-w-sm px-6
         ${isLeft

@@ -247,3 +247,40 @@ test('importAudioFiles filters invalid/0-byte files and normalizes moodCode for 
     globalThis.fetch = originalFetch;
   }
 });
+
+test('AudioEngine smooth fadeOutAndPause and fadeInPlay preserve user volume and cancel cleanly', async () => {
+  const engine = new AudioEngine();
+  engine.setVolume(60);
+  engine.loadTrack({ id: 'sad_1', sourceUrl: '/songs/sad/sad.mp3' });
+  await engine.play();
+
+  assert.equal(engine.audio.paused, false);
+  assert.ok(Math.abs(engine.audio.volume - 0.6) < 0.01);
+
+  // Start a fade-out and interrupt it before completion
+  const firstFade = engine.fadeOutAndPause(120);
+  await new Promise((r) => setTimeout(r, 20));
+  const secondFade = engine.fadeInPlay(40);
+
+  const [firstRes, secondRes] = await Promise.all([firstFade, secondFade]);
+  assert.equal(firstRes.cancelled, true);
+  assert.equal(secondRes.cancelled, false);
+  // User volume remains 60% after fade completes
+  assert.equal(engine.volume, 60);
+  assert.ok(Math.abs(engine.audio.volume - 0.6) < 0.01);
+
+  // Full fadeOutAndPause pauses and resets internal multiplier for next track
+  const outRes = await engine.fadeOutAndPause(30);
+  assert.equal(outRes.cancelled, false);
+  assert.equal(engine.audio.paused, true);
+  assert.equal(engine.volume, 60);
+});
+
+test('index.css does not define unlayered universal margin/padding reset that overrides Tailwind v4 utilities', () => {
+  const cssPath = path.join(frontendRoot, 'src', 'index.css');
+  const css = fs.readFileSync(cssPath, 'utf8');
+  assert.match(css, /@layer base\s*\{/);
+  // Ensure there is no top-level unlayered `* { margin: 0; padding: 0; ... }` before `@layer base`
+  const beforeLayer = css.split('@layer base')[0];
+  assert.doesNotMatch(beforeLayer, /\*\s*\{[^}]*(margin|padding)\s*:\s*0/);
+});
