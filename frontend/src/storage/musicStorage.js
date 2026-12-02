@@ -74,29 +74,51 @@ export function extractAudioDuration(file) {
     audio.preload = 'metadata';
     const tempUrl = URL.createObjectURL(file);
     audio.src = tempUrl;
+    let settled = false;
+    let timerId = null;
 
     const cleanup = () => {
+      if (timerId !== null) {
+        clearTimeout(timerId);
+        timerId = null;
+      }
       URL.revokeObjectURL(tempUrl);
       audio.remove();
     };
 
-    audio.onloadedmetadata = () => {
-      const dur = Math.round(audio.duration || 0);
+    const finish = (dur) => {
+      if (settled) return;
+      settled = true;
       cleanup();
       resolve(dur);
     };
 
+    audio.onloadedmetadata = () => {
+      finish(Math.round(audio.duration || 0));
+    };
+
     audio.onerror = () => {
-      cleanup();
-      resolve(0);
+      finish(0);
     };
 
     // Timeout fallback if metadata fails to load within 3 seconds
-    setTimeout(() => {
-      cleanup();
-      resolve(0);
+    timerId = setTimeout(() => {
+      finish(0);
     }, 3000);
   });
+}
+
+/**
+ * Safely revoke a Blob Object URL created for a local track.
+ */
+export function revokeTrackUrl(track) {
+  if (track?.sourceUrl && typeof track.sourceUrl === 'string' && track.sourceUrl.startsWith('blob:')) {
+    try {
+      URL.revokeObjectURL(track.sourceUrl);
+    } catch {
+      // Ignore revoke errors for already-released URLs
+    }
+  }
 }
 
 /**
@@ -122,6 +144,7 @@ export async function saveImportedTrack(file, metadata = {}) {
     mood: metadata.mood || null,
     sourceType: 'LOCAL_MP3',
     isLocal: true,
+    dbSongId: metadata.dbSongId || null,
   };
 
   return new Promise((resolve, reject) => {
@@ -140,6 +163,37 @@ export async function saveImportedTrack(file, metadata = {}) {
 
     req.onerror = () => reject(req.error);
   });
+}
+
+/**
+ * Update DB Song ID for an imported track
+ */
+export async function updateTrackDbId(trackId, dbSongId) {
+  try {
+    const db = await openDB();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(STORE_NAME, 'readwrite');
+      const store = tx.objectStore(STORE_NAME);
+      const getReq = store.get(trackId);
+
+      getReq.onsuccess = () => {
+        const record = getReq.result;
+        if (!record) {
+          resolve(false);
+          return;
+        }
+        record.dbSongId = dbSongId;
+        const putReq = store.put(record);
+        putReq.onsuccess = () => resolve(true);
+        putReq.onerror = () => reject(putReq.error);
+      };
+
+      getReq.onerror = () => reject(getReq.error);
+    });
+  } catch (err) {
+    console.warn('[musicStorage] Could not update dbSongId:', err);
+    return false;
+  }
 }
 
 /**
@@ -173,6 +227,7 @@ export async function getAllImportedTracks() {
             sourceUrl,
             blob: rec.blob,
             isLocal: true,
+            dbSongId: rec.dbSongId || null,
             dateAdded: rec.dateAdded,
             fileName: rec.fileName,
           };

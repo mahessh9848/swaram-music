@@ -86,6 +86,48 @@ async function execute(sql, binds = [], options = {}) {
 }
 
 /**
+ * Execute a callback inside an explicit Oracle transaction.
+ * Passes a transaction runner `{ execute(sql, binds, options) }` with OUT_FORMAT_OBJECT and autoCommit: false.
+ * Commits if the callback resolves, rolls back on error, and always releases the connection.
+ */
+async function withTransaction(callback) {
+  if (!pool) {
+    throw new Error('Database pool not initialized');
+  }
+  let connection;
+  try {
+    connection = await pool.getConnection();
+    const tx = {
+      execute(sql, binds = [], options = {}) {
+        return connection.execute(sql, binds, {
+          outFormat: oracledb.OUT_FORMAT_OBJECT,
+          autoCommit: false,
+          ...options,
+        });
+      },
+    };
+    const result = await callback(tx);
+    await connection.commit();
+    return result;
+  } catch (err) {
+    if (connection) {
+      try {
+        await connection.rollback();
+      } catch (_) {}
+    }
+    throw err;
+  } finally {
+    if (connection) {
+      try {
+        await connection.close();
+      } catch (err) {
+        console.error('[DB] Error closing connection:', err.message);
+      }
+    }
+  }
+}
+
+/**
  * Close the connection pool gracefully.
  */
 async function close() {
@@ -107,4 +149,4 @@ function isConnected() {
   return pool !== null;
 }
 
-module.exports = { initialize, execute, close, isConnected };
+module.exports = { initialize, execute, withTransaction, close, isConnected };

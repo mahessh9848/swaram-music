@@ -10,7 +10,7 @@ import { getLanguageById } from '../data/languages';
  */
 export default function PlaylistSection({ mood, language, player }) {
   const { playlist } = mood;
-  const { currentSong, isPlaying, playFromIndex, loadQueue, queue } = player;
+  const { currentSong, isPlaying, playFromIndex, playQueue, queue } = player;
   const langObj = getLanguageById(language);
 
   // Filter playlist songs by the selected language
@@ -19,9 +19,12 @@ export default function PlaylistSection({ mood, language, player }) {
   );
 
   const handlePlaySong = (index) => {
-    if (queue.length === 0 || queue[0]?.id !== matchingSongs[0]?.id) {
-      loadQueue(matchingSongs, index);
-      setTimeout(() => player.play(), 50);
+    const isSameQueue =
+      queue.length === matchingSongs.length &&
+      matchingSongs.length > 0 &&
+      queue.every((s, idx) => s.id === matchingSongs[idx]?.id);
+    if (!isSameQueue) {
+      playQueue(matchingSongs, index);
     } else {
       playFromIndex(index);
     }

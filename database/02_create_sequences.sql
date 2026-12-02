@@ -10,7 +10,14 @@ SET ECHO OFF;
 SET FEEDBACK OFF;
 PROMPT Creating Swaram sequences (starting at 100 for application inserts)...;
 
--- 1. Sequence for USERS
+-- 1. Sequence for LANGUAGES
+CREATE SEQUENCE SEQ_LANGUAGES
+    START WITH 100
+    INCREMENT BY 1
+    NOCACHE
+    NOCYCLE;
+
+-- 2. Sequence for USERS
 CREATE SEQUENCE SEQ_USERS
     START WITH 100
     INCREMENT BY 1

@@ -1,15 +1,18 @@
 import { useState, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { Upload, Play, Trash2, Music, Loader2, AlertCircle, MoreHorizontal, Pencil } from 'lucide-react';
-import { saveImportedTrack, deleteImportedTrack, renameImportedTrack } from '../storage/musicStorage';
+import { Upload, Play, Trash2, Loader2, AlertCircle, MoreHorizontal, Pencil } from 'lucide-react';
+import { deleteImportedTrack, renameImportedTrack, revokeTrackUrl } from '../storage/musicStorage';
+import { updateSong as apiUpdateSong, deleteSong as apiDeleteSong } from '../services/api';
+import { importAudioFiles } from '../services/musicImporter';
 
 /**
  * MusicLibrary — Section for managing and playing locally imported MP3 files.
- * Persisted in IndexedDB.
- * Supports: delete, rename with modal, three-dot context menu, theme transitions.
+ * Persisted in IndexedDB and synchronized with Oracle DB / backend.
+ * Supports: drag & drop import, file picker, delete, rename with modal, three-dot context menu.
  */
-export default function MusicLibrary({ localTracks, setLocalTracks, player, language }) {
+export default function MusicLibrary({ localTracks, setLocalTracks, player, language, mood = null }) {
   const [isImporting, setIsImporting] = useState(false);
+  const [isSectionDragActive, setIsSectionDragActive] = useState(false);
   const [songToDelete, setSongToDelete] = useState(null);
   const [songToRename, setSongToRename] = useState(null);
   const [renameValue, setRenameValue] = useState('');
@@ -18,23 +21,17 @@ export default function MusicLibrary({ localTracks, setLocalTracks, player, lang
   const [openMenuId, setOpenMenuId] = useState(null);
   const fileInputRef = useRef(null);
 
-  const { currentSong, isPlaying, playFromIndex, loadQueue, queue } = player;
+  const { currentSong, isPlaying, playFromIndex, playQueue, removeSongFromQueue, queue } = player;
 
   // ─── Import ────────────────────────────────────────────────────────
-  const handleFileChange = async (e) => {
-    const files = Array.from(e.target.files || []).filter(
-      (f) => f.type === 'audio/mpeg' || f.name.toLowerCase().endsWith('.mp3')
-    );
-    if (files.length === 0) return;
-
+  const processFiles = async (files) => {
+    if (!files || files.length === 0) return;
     setIsImporting(true);
     try {
-      const newSaved = [];
-      for (const file of files) {
-        const track = await saveImportedTrack(file, { language: language || 'ENGLISH' });
-        newSaved.push(track);
+      const newSaved = await importAudioFiles(files, { language: language || 'ENGLISH', mood });
+      if (newSaved.length > 0) {
+        setLocalTracks((prev) => [...prev, ...newSaved]);
       }
-      setLocalTracks((prev) => [...prev, ...newSaved]);
     } catch (err) {
       console.error('[MusicLibrary] Error importing files:', err);
     } finally {
@@ -43,12 +40,27 @@ export default function MusicLibrary({ localTracks, setLocalTracks, player, lang
     }
   };
 
+  const handleFileChange = async (e) => {
+    await processFiles(e.target.files);
+  };
+
+  const handleSectionDrop = async (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setIsSectionDragActive(false);
+    if (e.dataTransfer && e.dataTransfer.files) {
+      await processFiles(e.dataTransfer.files);
+    }
+  };
+
   // ─── Playback ─────────────────────────────────────────────────────
   const handlePlayLocalSong = (index) => {
-    const isLocalQueue = queue.length === localTracks.length && queue[0]?.id === localTracks[0]?.id;
+    const isLocalQueue =
+      queue.length === localTracks.length &&
+      localTracks.length > 0 &&
+      queue.every((s, idx) => s.id === localTracks[idx]?.id);
     if (!isLocalQueue) {
-      loadQueue(localTracks, index);
-      setTimeout(() => player.play(), 50);
+      playQueue(localTracks, index);
     } else {
       playFromIndex(index);
     }
@@ -64,8 +76,25 @@ export default function MusicLibrary({ localTracks, setLocalTracks, player, lang
   const confirmDelete = async () => {
     if (!songToDelete) return;
     const trackId = songToDelete.id;
+    const dbSongId = songToDelete.dbSongId;
+
+    // Remove from active player queue and release Blob Object URL
+    removeSongFromQueue(trackId);
+    revokeTrackUrl(songToDelete);
+
+    // Delete locally from IndexedDB
     await deleteImportedTrack(trackId);
     setLocalTracks((prev) => prev.filter((t) => t.id !== trackId));
+
+    // Delete from backend database if synced
+    if (dbSongId) {
+      try {
+        await apiDeleteSong(dbSongId);
+      } catch (err) {
+        console.warn('[MusicLibrary] Backend delete sync failed:', err.message);
+      }
+    }
+
     setSongToDelete(null);
   };
 
@@ -98,13 +127,24 @@ export default function MusicLibrary({ localTracks, setLocalTracks, player, lang
 
     setIsSavingRename(true);
     try {
+      // Update IndexedDB
       await renameImportedTrack(songToRename.id, trimmed);
+      
       // Update local state
       setLocalTracks((prev) =>
         prev.map((t) => (t.id === songToRename.id ? { ...t, title: trimmed } : t))
       );
       // Update player queue if currently loaded
       player.renameSongInQueue(songToRename.id, trimmed);
+
+      // Update backend database if synced
+      if (songToRename.dbSongId) {
+        try {
+          await apiUpdateSong(songToRename.dbSongId, { title: trimmed });
+        } catch (dbErr) {
+          console.warn('[MusicLibrary] Backend rename sync failed:', dbErr.message);
+        }
+      }
     } catch (err) {
       console.error('[MusicLibrary] Rename failed:', err);
     } finally {
@@ -196,27 +236,32 @@ export default function MusicLibrary({ localTracks, setLocalTracks, player, lang
         {/* Songs List / Empty State */}
         {localTracks.length === 0 ? (
           <div
-            className="p-8 sm:p-10 rounded-2xl text-center transition-colors"
+            onDragOver={(e) => { e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; setIsSectionDragActive(true); }}
+            onDragLeave={() => setIsSectionDragActive(false)}
+            onDrop={handleSectionDrop}
+            className={`p-8 sm:p-12 rounded-2xl text-center transition-all duration-200 border-2 ${
+              isSectionDragActive ? 'border-dashed border-amber-400/80 bg-amber-400/5 scale-[1.01]' : 'border-dashed'
+            }`}
             style={{
-              background: 'var(--bg-surface-elevated)',
-              border: '1px solid var(--border-subtle)',
+              background: isSectionDragActive ? 'var(--hover-item)' : 'var(--bg-surface-elevated)',
+              borderColor: isSectionDragActive ? 'var(--accent-btn)' : 'var(--border-subtle)',
             }}
           >
             <div
-              className="w-10 h-10 rounded-xl flex items-center justify-center mx-auto mb-3"
-              style={{ background: 'var(--hover-item)', color: 'var(--text-muted)' }}
+              className="w-12 h-12 rounded-2xl flex items-center justify-center mx-auto mb-3.5 transition-transform"
+              style={{ background: 'var(--hover-item)', color: 'var(--text-primary)' }}
             >
-              <Music size={18} strokeWidth={1.5} />
+              <Upload size={20} strokeWidth={1.5} className={isSectionDragActive ? 'text-amber-400 animate-bounce' : ''} />
             </div>
-            <p className="text-sm font-medium mb-1" style={{ color: 'var(--text-secondary)' }}>
-              No songs yet
+            <p className="text-sm font-medium mb-1" style={{ color: 'var(--text-primary)' }}>
+              {isSectionDragActive ? 'Drop your MP3 files here' : 'Drag & drop MP3 files or import'}
             </p>
             <p className="text-xs font-light max-w-sm mx-auto mb-5" style={{ color: 'var(--text-muted)' }}>
-              Add music to build this playlist. Import any .mp3 file from your computer.
+              Drop audio files anywhere on the screen or click below to build your custom playlist.
             </p>
             <button
               onClick={() => fileInputRef.current?.click()}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-medium tracking-wide transition-all"
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-medium tracking-wide transition-all shadow-sm"
               style={{
                 border: '1px solid var(--border-card)',
                 background: 'var(--active-item)',
@@ -224,7 +269,7 @@ export default function MusicLibrary({ localTracks, setLocalTracks, player, lang
               }}
             >
               <Upload size={13} strokeWidth={1.5} />
-              Import MP3
+              Choose Files
             </button>
           </div>
         ) : (

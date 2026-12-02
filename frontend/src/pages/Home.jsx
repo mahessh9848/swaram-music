@@ -1,5 +1,6 @@
-import { useState, useEffect, useCallback, useMemo } from 'react';
-import { AnimatePresence } from 'framer-motion';
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import { AnimatePresence, motion } from 'framer-motion';
+import { CheckCircle2 } from 'lucide-react';
 import { MOODS, getMoodById } from '../data/moods';
 import Navbar from '../components/Navbar';
 import MoodHero from '../components/MoodHero';
@@ -10,16 +11,19 @@ import MusicLibrary from '../components/MusicLibrary';
 import MusicPlayer from '../components/MusicPlayer';
 import LoginModal from '../components/LoginModal';
 import Footer from '../components/Footer';
+import UniversalDropZone from '../components/UniversalDropZone';
 import { usePlayer } from '../hooks/usePlayer';
 import { useAuth } from '../hooks/useAuth';
 import { useTheme } from '../hooks/useTheme';
 import { useLanguage } from '../hooks/useLanguage';
 import { getAllImportedTracks } from '../storage/musicStorage';
+import { importAudioFiles } from '../services/musicImporter';
 
 /**
  * Home — Refined Swaram Experience with Language Selection & Mood Discovery.
  *
  * Page Architecture:
+ * - Universal Drag & Drop: Drop audio files anywhere on the page to import
  * - Fixed background: Zero-flash layered crossfade MoodHero
  * - Fixed navbar with theme switcher, language selector, demo login, and account state
  * - Section 1: Hero (full-viewport background artwork + minimal editorial mood typography)
@@ -32,11 +36,33 @@ import { getAllImportedTracks } from '../storage/musicStorage';
 export default function Home() {
   const [activeMoodId, setActiveMoodId] = useState('sad');
   const [localTracks, setLocalTracks] = useState([]);
+  const [toastMessage, setToastMessage] = useState(null);
   const mood = getMoodById(activeMoodId);
   const player = usePlayer();
   const auth = useAuth();
   const { theme, toggleTheme } = useTheme();
   const { language, setLanguage } = useLanguage();
+  const prevMoodIdRef = useRef(activeMoodId);
+  const toastTimerRef = useRef(null);
+
+  const showToast = useCallback((message) => {
+    if (toastTimerRef.current) {
+      clearTimeout(toastTimerRef.current);
+    }
+    setToastMessage(message);
+    toastTimerRef.current = setTimeout(() => {
+      setToastMessage(null);
+      toastTimerRef.current = null;
+    }, 4000);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) {
+        clearTimeout(toastTimerRef.current);
+      }
+    };
+  }, []);
 
   // Load persistent local MP3 tracks from IndexedDB on startup
   useEffect(() => {
@@ -56,14 +82,22 @@ export default function Home() {
   }, [mood, language]);
 
   // Load the mood's filtered playlist into the player queue when mood or language changes
+  // (without interrupting active local library playback when only language changes)
+  const { loadQueue, currentSong } = player;
+  const isLocalTrackActiveRef = useRef(false);
   useEffect(() => {
-    if (currentMoodSongs.length > 0) {
-      player.loadQueue(currentMoodSongs);
-    } else {
-      player.loadQueue([]);
+    isLocalTrackActiveRef.current = Boolean(currentSong?.isLocal);
+  }, [currentSong]);
+
+  useEffect(() => {
+    const moodChanged = prevMoodIdRef.current !== activeMoodId;
+    prevMoodIdRef.current = activeMoodId;
+
+    if (!moodChanged && isLocalTrackActiveRef.current) {
+      return;
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeMoodId, language]);
+    loadQueue(currentMoodSongs);
+  }, [activeMoodId, language, currentMoodSongs, loadQueue]);
 
   const handleMoodSelect = useCallback((moodId) => {
     if (moodId === activeMoodId) return;
@@ -71,8 +105,38 @@ export default function Home() {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }, [activeMoodId]);
 
+  // Universal drag-and-drop handler
+  const handleUniversalDrop = useCallback(async (files) => {
+    const newSaved = await importAudioFiles(files, { language, mood: activeMoodId });
+    if (newSaved.length > 0) {
+      setLocalTracks((prev) => [...prev, ...newSaved]);
+      showToast(`Added ${newSaved.length} track${newSaved.length > 1 ? 's' : ''} to your library`);
+    } else if (files && files.length > 0) {
+      showToast('No valid MP3 or audio files found to import');
+    }
+  }, [language, activeMoodId, showToast]);
+
   return (
     <>
+      {/* Universal Drag & Drop overlay across entire application */}
+      <UniversalDropZone onFilesDropped={handleUniversalDrop} language={language} />
+
+      {/* Floating Toast Notification */}
+      <AnimatePresence>
+        {toastMessage && (
+          <motion.div
+            initial={{ opacity: 0, y: -20, scale: 0.95 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: -20, scale: 0.95 }}
+            transition={{ duration: 0.2 }}
+            className="fixed top-20 left-1/2 -translate-x-1/2 z-50 flex items-center gap-2.5 px-4 py-2.5 rounded-2xl shadow-2xl backdrop-blur-xl border border-amber-400/40 bg-neutral-900/90 text-white text-xs font-medium"
+          >
+            <CheckCircle2 size={16} className="text-amber-400 shrink-0" />
+            <span>{toastMessage}</span>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
       {/* Fixed background artwork layer with zero-flash crossfade */}
       <MoodHero mood={mood} />
 
@@ -143,6 +207,7 @@ export default function Home() {
             setLocalTracks={setLocalTracks}
             player={player}
             language={language}
+            mood={activeMoodId}
           />
 
           {/* Section 5: Minimal Footer */}

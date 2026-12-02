@@ -39,36 +39,34 @@ PROMPT [STAGE 5/16] Creating performance indexes...;
 PROMPT [STAGE 6/16] Creating sequence and update triggers...;
 @@05_create_triggers.sql;
 
-PROMPT [STAGE 7/16] Seeding 8 core Swaram moods...;
+PROMPT [STAGE 7/16] Seeding supported languages (Telugu, Hindi, English, Instrumental)...;
+@@06_seed_languages.sql;
+
+PROMPT [STAGE 8/16] Seeding 8 core Swaram moods...;
 @@06_seed_moods.sql;
 
-PROMPT [STAGE 8/16] Seeding 16 system playlists (2 per mood)...;
+PROMPT [STAGE 9/16] Seeding 16 system playlists (2 per mood)...;
 @@07_seed_playlists.sql;
 
-PROMPT [STAGE 9/16] Seeding development users and preferences...;
+PROMPT [STAGE 10/16] Seeding development users and preferences...;
 @@08_seed_users.sql;
 
-PROMPT [STAGE 10/16] Seeding real songs from swaram/songs...;
+PROMPT [STAGE 11/16] Seeding real songs from swaram/songs...;
 @@09_seed_songs.sql;
 
-PROMPT [STAGE 11/16] Mapping songs to moods with relevance weights...;
+PROMPT [STAGE 12/16] Mapping songs to moods with relevance weights...;
 @@10_seed_song_moods.sql;
 
-PROMPT [STAGE 12/16] Curating playlist track listings...;
+PROMPT [STAGE 13/16] Curating playlist track listings...;
 @@11_seed_playlist_songs.sql;
 
-PROMPT [STAGE 13/16] Seeding test activity data (favorites, history, user playlists)...;
+PROMPT [STAGE 14/16] Seeding test activity data (favorites, history, user playlists)...;
 @@12_seed_test_data.sql;
 
-WHENEVER SQLERROR CONTINUE;
-PROMPT [STAGE 14/16] Creating application views (requires CREATE VIEW privilege)...;
-@@13_create_views.sql;
-WHENEVER SQLERROR EXIT SQL.SQLCODE;
-
-PROMPT [STAGE 15/16] Creating stored procedures...;
+PROMPT [STAGE 15/16] Creating stored procedures (Base-table only)...;
 @@14_create_procedures.sql;
 
-PROMPT [STAGE 16/16] Running verification smoke tests...;
+PROMPT [STAGE 16/16] Running verification smoke tests on base tables...;
 @@99_smoke_tests.sql;
 
 PROMPT ;

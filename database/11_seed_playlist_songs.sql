@@ -33,7 +33,11 @@ INSERT INTO PLAYLIST_SONGS (PLAYLIST_ID, SONG_ID, TRACK_NUMBER) VALUES (6, 1, 1)
 INSERT INTO PLAYLIST_SONGS (PLAYLIST_ID, SONG_ID, TRACK_NUMBER) VALUES (6, 2, 2);
 
 -- 4. ROMANTIC Playlists (Mood 4)
--- Reserved empty for user-imported MP3 library tracks
+-- Playlist 7: For Two (Song 9: Romantic)
+INSERT INTO PLAYLIST_SONGS (PLAYLIST_ID, SONG_ID, TRACK_NUMBER) VALUES (7, 9, 1);
+
+-- Playlist 8: Afterglow (Song 9: Romantic)
+INSERT INTO PLAYLIST_SONGS (PLAYLIST_ID, SONG_ID, TRACK_NUMBER) VALUES (8, 9, 1);
 
 -- 5. ENERGETIC Playlists (Mood 5)
 -- Playlist 9: Full Energy (Song 3: Energetic, Song 4: Energetic 2)

@@ -8,16 +8,30 @@
  * - Safe handling of browser auto-play policies and interruption states
  */
 
+function resolveUrl(url) {
+  if (!url) return '';
+  try {
+    const base = typeof window !== 'undefined' && window.location ? window.location.href : 'http://localhost/';
+    return new URL(url, base).href;
+  } catch {
+    return String(url);
+  }
+}
+
 export class AudioEngine {
   constructor() {
-    this.audio = new Audio();
-    this.audio.preload = 'metadata';
+    this.audio = typeof Audio !== 'undefined' ? new Audio() : null;
+    if (this.audio) {
+      this.audio.preload = 'metadata';
+    }
     this.listeners = new Map();
     this.currentTrack = null;
     this.isMuted = false;
     this.previousVolume = 80;
 
-    this._bindNativeEvents();
+    if (this.audio) {
+      this._bindNativeEvents();
+    }
   }
 
   _bindNativeEvents() {
@@ -51,7 +65,10 @@ export class AudioEngine {
     });
 
     this.audio.addEventListener('pause', () => {
-      this.emit('paused');
+      // Do not emit paused when the track naturally reached its end so auto-advance can continue
+      if (!this.audio.ended) {
+        this.emit('paused');
+      }
     });
 
     this.audio.addEventListener('ended', () => {
@@ -60,7 +77,8 @@ export class AudioEngine {
 
     this.audio.addEventListener('error', (e) => {
       this.emit('buffering', false);
-      if (this.audio.src && !this.audio.src.endsWith('/') && this.audio.src !== window.location.href) {
+      const currentHref = typeof window !== 'undefined' && window.location ? window.location.href : '';
+      if (this.audio.src && !this.audio.src.endsWith('/') && this.audio.src !== currentHref) {
         console.warn('[AudioEngine] Playback error for URL:', this.audio.src);
       }
       this.emit('error', e);
@@ -94,19 +112,27 @@ export class AudioEngine {
   }
 
   loadTrack(track) {
-    this.currentTrack = track;
+    this.currentTrack = track || null;
+    if (!this.audio) {
+      return { changed: false, ready: false };
+    }
     if (track?.sourceUrl) {
-      if (this.audio.src !== track.sourceUrl && !this.audio.src.endsWith(track.sourceUrl)) {
+      const currentResolved = resolveUrl(this.audio.getAttribute('src') ? this.audio.src : '');
+      const targetResolved = resolveUrl(track.sourceUrl);
+      if (currentResolved !== targetResolved) {
         this.audio.src = track.sourceUrl;
         this.audio.load();
+        return { changed: true, ready: false };
       }
-    } else {
-      this.audio.removeAttribute('src');
+      return { changed: false, ready: this.audio.readyState >= 3 };
     }
+    this.audio.removeAttribute('src');
+    this.audio.load();
+    return { changed: true, ready: false };
   }
 
   async play() {
-    if (!this.audio.src) return;
+    if (!this.audio || !this.audio.getAttribute('src')) return;
     try {
       await this.audio.play();
     } catch (err) {
@@ -117,18 +143,21 @@ export class AudioEngine {
   }
 
   pause() {
+    if (!this.audio) return;
     this.audio.pause();
   }
 
   seek(seconds) {
-    if (this.audio.src && isFinite(seconds)) {
+    if (this.audio && this.audio.getAttribute('src') && isFinite(seconds)) {
       this.audio.currentTime = Math.max(0, seconds);
     }
   }
 
   setVolume(percent) {
     const clamped = Math.max(0, Math.min(100, percent));
-    this.audio.volume = clamped / 100;
+    if (this.audio) {
+      this.audio.volume = clamped / 100;
+    }
     if (clamped > 0) {
       this.previousVolume = clamped;
       this.isMuted = false;
@@ -139,7 +168,8 @@ export class AudioEngine {
   }
 
   toggleMute() {
-    if (this.isMuted || this.audio.volume === 0) {
+    const currentVol = this.audio ? this.audio.volume : (this.isMuted ? 0 : 1);
+    if (this.isMuted || currentVol === 0) {
       this.setVolume(this.previousVolume || 80);
     } else {
       this.setVolume(0);
@@ -147,16 +177,18 @@ export class AudioEngine {
   }
 
   getCurrentTime() {
-    return this.audio.currentTime;
+    return this.audio ? this.audio.currentTime : 0;
   }
 
   getDuration() {
-    return this.audio.duration && isFinite(this.audio.duration) ? this.audio.duration : 0;
+    return this.audio && this.audio.duration && isFinite(this.audio.duration) ? this.audio.duration : 0;
   }
 
   destroy() {
-    this.audio.pause();
-    this.audio.removeAttribute('src');
+    if (this.audio) {
+      this.audio.pause();
+      this.audio.removeAttribute('src');
+    }
     this.listeners.clear();
   }
 }
